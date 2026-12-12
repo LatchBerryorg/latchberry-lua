@@ -187,13 +187,16 @@ end
 local Latchberry = {}
 Latchberry.__index = function(t, k) return Latchberry[k] or Client[k] end
 
---- Latchberry.new{ product, publicKey, apiBase?, timeout?, cacheDir?, store?, http?,
+--- Latchberry.new{ product, publicKey, apiBase?, fallbackApiBase?, timeout?, cacheDir?, store?, http?,
 --   publishableKey?, version?, platform?, autoFingerprint? (default true), clock? }
 -- cacheDir: folder for the signed lease cache (true = per-user default folder,
 --   nil/false = memory only). store: custom {read(name), write(name, text|nil)},
 --   e.g. backed by love.filesystem.
 -- http: function(method, url, body, headers, timeout) -> status, text
 --   (return nil, err on network failure). Default: LuaSocket+LuaSec, else curl.
+-- apiBase: default the edge (DEFAULT_API_BASE) with the origin (ORIGIN_API_BASE) as a
+--   one-retry fallback on network error / timeout / 429 / 5xx. Setting apiBase turns the
+--   fallback off unless fallbackApiBase is also set; fallbackApiBase = false or "" = off.
 function Latchberry.new(opts)
   assert(type(opts) == "table", "Latchberry.new expects an options table")
   local o = {}
@@ -218,8 +221,8 @@ end
 --- Fetch a product's public key (tooling helper; pin the key in your app instead).
 function Latchberry.fetchPublicKey(product, apiBase, http)
   local transport = pickTransport({ http = http })
-  local base = (apiBase or DEFAULT_API_BASE):gsub("/+$", "")
-  local status, text = doRequest(transport, "GET", base .. "/client/products/" .. urlEncode(product) .. "/public-key", nil, { Accept = "application/json" }, 10)
+  local base, fb = resolveBases(apiBase, nil)
+  local status, text = sendWithFallback(transport, "GET", base, fb, "/client/products/" .. urlEncode(product) .. "/public-key", nil, { Accept = "application/json" }, 10)
   local data = raiseForStatus(status, text) or {}
   return data.public_key
 end
@@ -234,6 +237,7 @@ end
 
 Latchberry.VERSION = VERSION
 Latchberry.DEFAULT_API_BASE = DEFAULT_API_BASE
+Latchberry.ORIGIN_API_BASE = ORIGIN_API_BASE
 Latchberry.machineId = machineId
 Latchberry.fingerprintFor = fingerprintFor
 Latchberry.isError = isLbError

@@ -18,7 +18,11 @@ Today, download the file from our site and put it next to your code:
 curl -O https://latchberry.vercel.app/sdk/lua/latchberry.lua
 ```
 
-LuaRocks package: **coming soon**.
+Or with [LuaRocks](https://luarocks.org/modules/latchberry/latchberry):
+
+```bash
+luarocks install latchberry
+```
 
 ```lua
 local Latchberry = require("latchberry")
@@ -63,7 +67,8 @@ payload), `offline`, `cached`, `envelope` (raw signed JSON), `type`, `entitlemen
 | option | default | |
 |---|---|---|
 | `product`, `publicKey` | required | from the dashboard |
-| `apiBase` | `https://latchberry.vercel.app/v1` | |
+| `apiBase` | `https://latchberry-edge.latchberry.workers.dev/v1` (edge) | setting it turns the automatic fallback off |
+| `fallbackApiBase` | `https://latchberry.vercel.app/v1` (origin) when `apiBase` is not set | tried once on network error, timeout, HTTP 429 or 5xx; `false` or `""` = off |
 | `timeout` | `10` | seconds |
 | `cacheDir` | `nil` (memory) | `true` = `%LOCALAPPDATA%\Latchberry\cache`, `~/Library/Caches/Latchberry` or `~/.cache/latchberry` (same files as the Python/JS SDKs); or a folder path |
 | `store` | | custom cache `{ read = function(name) -> text or nil, write = function(name, text_or_nil) }` |
@@ -95,6 +100,13 @@ Each answer is signed and carries two times:
 - `lease_expires_at` (default +72 h): if the server cannot be reached (no network, timeout, HTTP
   429/5xx), `validate()` returns the cached lease with `r.offline == true` until then, and after
   it `valid = false, code = "LEASE_EXPIRED"`.
+
+Client calls go to the Cloudflare edge (`Latchberry.DEFAULT_API_BASE`) first. If that attempt
+fails with a network error, a timeout, HTTP 429 or any 5xx, the same request (same body and nonce)
+is sent once to the origin (`Latchberry.ORIGIN_API_BASE`); any other status is final. Only when
+both fail does the lease logic above run, so the worst case is twice the timeout before the cached
+lease is used. Answers from either base are verified with the same pinned key. The admin client
+keeps using the origin with no fallback.
 
 Cached entries are re-verified (signature, product, device) every time they are read, so editing
 the cache cannot unlock anything. A definitive "no" from the server clears the cache.
@@ -149,12 +161,25 @@ and `admin:request(method, path, body, query)` for everything else. Never ship a
 
 ```bash
 lua tests/test_vectors.lua        # shared cross-SDK vectors, RFC 8032, SHA-2, lease cache (26 checks)
-lua5.4 tests/test_fallback.lua    # same suite on the pure-arithmetic bit path used by plain Lua 5.1
-lua5.4 tests/test_luau_shim.lua   # the Roblox build (../luau/Latchberry.luau) under shims
-lua tests/live.lua                # live API: ping, public key, signed validate
+                                  # + 10 edge/origin fallback checks against two local mock servers
+lua5.4 tests/test_fallback.lua    # same 26 checks on the pure-arithmetic bit path used by plain Lua 5.1
+lua5.4 tests/test_luau_shim.lua   # the Roblox build (../luau/Latchberry.luau) under shims (26 + 10)
+lua tests/live.lua <fp>           # live API, default settings: VALID with an activated test fingerprint, NOT_ACTIVATED without
 ```
+
+The fallback checks start `sdks/js/test/mock-server.mjs` twice (Node 18+, `curl` and `io.popen`
+needed; override the path with `LB_MOCK_SERVER`, skip them with `--no-mock`).
 
 The single file is generated: edit `src/core.lua` (shared with the Roblox SDK) or
 `src/wrapper.lua`, then run `node build.mjs`.
 
+## Changelog
+
+- **1.0.1**: Default endpoint is the Cloudflare edge; on 429/5xx/timeout/network error the SDK retries once against the origin before using the cached lease.
+- **1.0.0**: First release.
+
 MIT License.
+
+## Source
+
+https://github.com/LatchBerryorg/latchberry-lua

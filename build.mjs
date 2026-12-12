@@ -16,7 +16,7 @@ const coreLuau = core.replace(/--@@BIT_BEGIN[\s\S]*?--@@BIT_END/, luauBits);
 const coreLua = core.replace('--@@BIT_BEGIN\n', '').replace('--@@BIT_END\n', '');
 
 const banner = (name, extra) => `--[[
-  ${name} v1.0.0 - Latchberry software licensing SDK
+  ${name} v1.0.1 - Latchberry software licensing SDK
   https://latchberry.vercel.app/docs
 ${extra}
   MIT License. Copyright (c) 2026 Latchberry.

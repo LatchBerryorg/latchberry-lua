@@ -1,9 +1,9 @@
 rockspec_format = "3.0"
 package = "latchberry"
-version = "1.0.0-1"
+version = "1.0.1-1"
 source = {
    url = "git+https://github.com/LatchBerryorg/latchberry-lua.git",
-   tag = "v1.0.0",
+   tag = "v1.0.1",
 }
 description = {
    summary = "Official Lua SDK for Latchberry software licensing.",

@@ -1,5 +1,5 @@
 --[[
-  latchberry.lua v1.0.0 - Latchberry software licensing SDK
+  latchberry.lua v1.0.1 - Latchberry software licensing SDK
   https://latchberry.vercel.app/docs
   Pure Lua (5.1, 5.2, 5.3, 5.4, LuaJIT, LOVE). Single file, no C modules.
   local Latchberry = require("latchberry")
@@ -853,8 +853,11 @@ function Result:has(entitlement)
 end
 
 -- --------------------------------------------------------------------- HTTP
-local DEFAULT_API_BASE = "https://latchberry.vercel.app/v1"
-local VERSION = "1.0.0"
+-- Default client endpoint: the Cloudflare edge. The origin (Vercel) is the client's
+-- fallback and the admin client's default.
+local DEFAULT_API_BASE = "https://latchberry-edge.latchberry.workers.dev/v1"
+local ORIGIN_API_BASE = "https://latchberry.vercel.app/v1"
+local VERSION = "1.0.1"
 
 local function urlEncode(s)
   return (tostring(s):gsub("[^%w%-%._~]", function(c) return sfmt("%%%02X", sbyte(c)) end))
@@ -910,11 +913,42 @@ local function doRequest(transport, method, url, body, headers, timeout)
   return status, text or ""
 end
 
+-- Send to `primary`; on a network error, timeout, HTTP 429 or 5xx repeat the same request
+-- once against `fallback` (if any). Every other status is final.
+local function sendWithFallback(transport, method, primary, fallback, path, body, headers, timeout)
+  local ok, status, text = pcall(doRequest, transport, method, primary .. path, body, headers, timeout)
+  if not ok then
+    local e = status
+    if fallback == nil or not (isLbError(e) and e.code == "NETWORK_ERROR") then error(e, 0) end
+    return doRequest(transport, method, fallback .. path, body, headers, timeout)
+  end
+  if fallback ~= nil and (status == 429 or status >= 500) then
+    local ok2, s2, t2 = pcall(doRequest, transport, method, fallback .. path, body, headers, timeout)
+    if ok2 then return s2, t2 end
+    if isLbError(s2) and s2.code == "NETWORK_ERROR" then return status, text end -- keep the primary's 429/5xx
+    error(s2, 0)
+  end
+  return status, text
+end
+
+-- Resolve (primary, fallback) from apiBase / fallbackApiBase options.
+-- apiBase unset: edge + origin fallback. apiBase set: no fallback unless fallbackApiBase is set.
+-- fallbackApiBase = false or "" turns the fallback off.
+local function resolveBases(apiBase, fallbackApiBase)
+  if apiBase == "" or apiBase == false then apiBase = nil end
+  local primary = (apiBase or DEFAULT_API_BASE):gsub("/+$", "")
+  local fb = fallbackApiBase
+  if fb == nil and apiBase == nil then fb = ORIGIN_API_BASE end
+  if fb == false or fb == "" then fb = nil end
+  if fb ~= nil then fb = (tostring(fb):gsub("/+$", "")) end
+  return primary, fb
+end
+
 -- ------------------------------------------------------------------- Client
 local Client = {}
 Client.__index = Client
 
---- opts: product, publicKey, apiBase, timeout, publishableKey, version, platform,
+--- opts: product, publicKey, apiBase, fallbackApiBase, timeout, publishableKey, version, platform,
 -- autoFingerprint, clock (-> unix seconds), plus platform hooks set by the wrapper:
 -- transport, store {read(name)->text|nil, write(name, text|nil)}, fingerprintFn, nonceFn, hostname.
 function Client.new(opts)
@@ -923,7 +957,9 @@ function Client.new(opts)
   local self = setmetatable({}, Client)
   self.product = opts.product
   self.publicKey = decodePublicKey(opts.publicKey or opts.public_key)
-  self.apiBase = (opts.apiBase or opts.api_base or DEFAULT_API_BASE):gsub("/+$", "")
+  local fb = opts.fallbackApiBase
+  if fb == nil then fb = opts.fallback_api_base end
+  self.apiBase, self.fallbackApiBase = resolveBases(opts.apiBase or opts.api_base, fb)
   self.timeout = opts.timeout or 10
   self.publishableKey = opts.publishableKey
   self.version = opts.version
@@ -976,7 +1012,7 @@ function Client:_call(action, body, fp)
   local payload = { product = self.product, nonce = nonce }
   for k, v in pairs(body) do if v ~= nil then payload[k] = v end end
   if fp then payload.fingerprint = fp end
-  local status, text = doRequest(self._transport, "POST", self.apiBase .. "/client/" .. action, Json.encode(payload), self:_headers(), self.timeout)
+  local status, text = sendWithFallback(self._transport, "POST", self.apiBase, self.fallbackApiBase, "/client/" .. action, Json.encode(payload), self:_headers(), self.timeout)
   if status ~= 200 then
     raiseForStatus(status, text)
     raise("BAD_RESPONSE", "Unexpected HTTP " .. status .. ".", status)
@@ -1164,7 +1200,7 @@ end
 
 --- GET /client/ping -> { ok = true, time = ... }
 function Client:ping()
-  local status, text = doRequest(self._transport, "GET", self.apiBase .. "/client/ping", nil, self:_headers(), self.timeout)
+  local status, text = sendWithFallback(self._transport, "GET", self.apiBase, self.fallbackApiBase, "/client/ping", nil, self:_headers(), self.timeout)
   return raiseForStatus(status, text)
 end
 
@@ -1192,7 +1228,7 @@ function Admin.new(opts)
   end
   local self = setmetatable({}, Admin)
   self.secretKey = sk
-  self.apiBase = (opts.apiBase or opts.api_base or DEFAULT_API_BASE):gsub("/+$", "")
+  self.apiBase = (opts.apiBase or opts.api_base or ORIGIN_API_BASE):gsub("/+$", "")
   self.timeout = opts.timeout or 30
   self._transport = opts.transport
   self.testMode = ssub(sk, 1, 8) == "lb_test_"
@@ -1253,7 +1289,8 @@ function Admin:me() return self:request("GET", "/me") end
 
 -- shared internals exposed for tests / advanced use
 local Core = {
-  VERSION = VERSION, DEFAULT_API_BASE = DEFAULT_API_BASE,
+  VERSION = VERSION, DEFAULT_API_BASE = DEFAULT_API_BASE, ORIGIN_API_BASE = ORIGIN_API_BASE,
+  sendWithFallback = sendWithFallback, resolveBases = resolveBases,
   Client = Client, Admin = Admin, Result = Result, Json = Json, Ed25519 = Ed,
   sha256 = sha256, sha512 = sha512, b64encode = b64encode, b64decode = b64decode,
   toHex = toHex, fromHex = fromHex, parseTime = parseTime, formatTime = formatTime,
@@ -1449,13 +1486,16 @@ end
 local Latchberry = {}
 Latchberry.__index = function(t, k) return Latchberry[k] or Client[k] end
 
---- Latchberry.new{ product, publicKey, apiBase?, timeout?, cacheDir?, store?, http?,
+--- Latchberry.new{ product, publicKey, apiBase?, fallbackApiBase?, timeout?, cacheDir?, store?, http?,
 --   publishableKey?, version?, platform?, autoFingerprint? (default true), clock? }
 -- cacheDir: folder for the signed lease cache (true = per-user default folder,
 --   nil/false = memory only). store: custom {read(name), write(name, text|nil)},
 --   e.g. backed by love.filesystem.
 -- http: function(method, url, body, headers, timeout) -> status, text
 --   (return nil, err on network failure). Default: LuaSocket+LuaSec, else curl.
+-- apiBase: default the edge (DEFAULT_API_BASE) with the origin (ORIGIN_API_BASE) as a
+--   one-retry fallback on network error / timeout / 429 / 5xx. Setting apiBase turns the
+--   fallback off unless fallbackApiBase is also set; fallbackApiBase = false or "" = off.
 function Latchberry.new(opts)
   assert(type(opts) == "table", "Latchberry.new expects an options table")
   local o = {}
@@ -1480,8 +1520,8 @@ end
 --- Fetch a product's public key (tooling helper; pin the key in your app instead).
 function Latchberry.fetchPublicKey(product, apiBase, http)
   local transport = pickTransport({ http = http })
-  local base = (apiBase or DEFAULT_API_BASE):gsub("/+$", "")
-  local status, text = doRequest(transport, "GET", base .. "/client/products/" .. urlEncode(product) .. "/public-key", nil, { Accept = "application/json" }, 10)
+  local base, fb = resolveBases(apiBase, nil)
+  local status, text = sendWithFallback(transport, "GET", base, fb, "/client/products/" .. urlEncode(product) .. "/public-key", nil, { Accept = "application/json" }, 10)
   local data = raiseForStatus(status, text) or {}
   return data.public_key
 end
@@ -1496,6 +1536,7 @@ end
 
 Latchberry.VERSION = VERSION
 Latchberry.DEFAULT_API_BASE = DEFAULT_API_BASE
+Latchberry.ORIGIN_API_BASE = ORIGIN_API_BASE
 Latchberry.machineId = machineId
 Latchberry.fingerprintFor = fingerprintFor
 Latchberry.isError = isLbError

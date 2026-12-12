@@ -38,7 +38,7 @@ end
 local Latchberry = {}
 Latchberry.__index = function(_, k) return Latchberry[k] or Client[k] end
 
---- Latchberry.new({ product, publicKey, apiBase?, timeout?, publishableKey?, version?,
+--- Latchberry.new({ product, publicKey, apiBase?, fallbackApiBase?, timeout?, publishableKey?, version?,
 --   autoFingerprint? (default false), store? {read(name)->text|nil, write(name, text|nil)}, clock? })
 function Latchberry.new(opts)
   assert(type(opts) == "table", "Latchberry.new expects an options table")
@@ -75,6 +75,7 @@ end
 
 Latchberry.VERSION = VERSION
 Latchberry.DEFAULT_API_BASE = DEFAULT_API_BASE
+Latchberry.ORIGIN_API_BASE = ORIGIN_API_BASE
 Latchberry.sha256Hex = function(s) return toHex(sha256(s)) end
 Latchberry.isError = isLbError
 Latchberry.Error = LatchberryError
